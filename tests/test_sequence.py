@@ -80,6 +80,55 @@ class SequenceTests(unittest.TestCase):
         three = json.loads(self.control()[-1])
         self.assertEqual(three['signatures'][:2], [one['signature'], two['signature']])
 
+    def test_saver_keeps_legacy_paths_and_applies_flat_video_prefix(self):
+        def get_save_image_path(prefix, output_dir, width, height):
+            relative = Path(prefix)
+            directory = Path(output_dir) / relative.parent
+            directory.mkdir(parents=True, exist_ok=True)
+            return directory, relative.name, 1, relative.parent.as_posix(), prefix
+
+        video = types.SimpleNamespace(
+            get_dimensions=lambda: (544, 704),
+            save_to=lambda path, **kwargs: Path(path).write_bytes(b"unit-test-video"),
+        )
+        api = types.ModuleType("comfy_api.latest")
+        api.Types = types.SimpleNamespace(VideoContainer=str, VideoCodec=str)
+        layouts = (
+            (False, "MiniMax_H3/teacher/练习/standard", ""),
+            (True, "MiniMax_H3", "练习_standard_"),
+        )
+        with (
+            patch.dict(sys.modules, {"comfy_api": types.ModuleType("comfy_api"), "comfy_api.latest": api}),
+            patch.object(folder, "get_save_image_path", get_save_image_path, create=True),
+        ):
+            for flat_videos, video_dir, filename_prefix in layouts:
+                with self.subTest(flat_videos=flat_videos), patch.object(studio, "merge_clips") as merge:
+                    for segment in range(1, 4):
+                        self.args["segment"] = segment
+                        if flat_videos:
+                            self.args["flat_videos"] = True
+                        receipt = self.control()[-1]
+                        data = json.loads(receipt)
+                        self.assertEqual(data["root"], "h3_context/teacher/练习/standard")
+                        latent = studio.output_path(f"{data['root']}/clip_{segment:05d}.safetensors")
+                        latent.parent.mkdir(parents=True, exist_ok=True)
+                        latent.write_bytes(b"unit-test-latent")
+                        result = teacher.SodaH3TeacherSave().save(video, str(latent), receipt)
+                        preview = result["ui"]["images"][0]
+                        filename = f"{filename_prefix}{segment:04d}_00001_.mp4"
+                        self.assertEqual(Path(preview["subfolder"]).as_posix(), video_dir)
+                        self.assertEqual(preview["filename"], filename)
+                        self.assertTrue(studio.output_path(f"{video_dir}/{filename}").is_file())
+                    target = studio.output_path(f"{video_dir}/{filename_prefix}完整三段_00001.mp4")
+                    merge.assert_called_once()
+                    records, actual_target = merge.call_args.args
+                    self.assertEqual(actual_target, target)
+                    self.assertEqual(
+                        [record["video"] for record in records],
+                        [f"{video_dir}/{filename_prefix}{segment:04d}_00001_.mp4" for segment in range(1, 4)],
+                    )
+                    self.assertEqual(result["ui"]["images"][1]["filename"], target.name)
+
     def test_rerendered_first_requires_rerendering_second(self):
         self.record(1); self.record(2); self.record(1)
         self.args['segment'] = 3

@@ -73,6 +73,8 @@ h3_context/teacher/<项目>/<standard 或 upscale>/clip_00001.soda.json
 MiniMax_H3/teacher/<项目>/<standard 或 upscale>/
 ```
 
+可在“项目与段号”节点开启 `flat_videos`，将分段和合并视频直接保存到 `MiniMax_H3`，文件名以 `<项目>_<standard 或 upscale>_` 开头。默认沿用上面的项目子目录，续段所用的 latent 和完成记录位置保持不变。
+
 视频按保存次数保留；latent 使用固定段号槽位。`.soda.json` 是续段完成记录，需要与视频及 latent 一起保留。合并采用 FFmpeg 流复制，输入片段应具有一致的尺寸、帧率和音轨配置。
 
 **旧内部 ID `SodaH3TeacherControl`、`SodaH3TeacherSave`，模块名 `teacher.py` 及路径中的 `teacher` 保留作兼容用途。** 改掉它们会影响旧工作流加载或旧项目续段。仓库名与界面显示名使用 Soda H3，不需要用户迁移已有工作流。

@@ -153,7 +153,8 @@ class SodaH3Save:
         expected = output_path(f"{data['root']}/clip_{segment:05d}.safetensors")
         if Path(latent_path).resolve() != expected or not expected.is_file():
             raise ValueError("latent 保存路径与本段不一致，已停止保存完成记录。")
-        prefix = f"{data['video_root']}/{segment:04d}"
+        video_prefix = f"{data['video_root']}/{data.get('video_prefix', '')}"
+        prefix = f"{video_prefix}{segment:04d}"
         w, h = video.get_dimensions()
         directory, filename, counter, subfolder, _ = folder_paths.get_save_image_path(prefix, folder_paths.get_output_directory(), w, h)
         name = f"{filename}_{counter:05d}_.mp4"
@@ -174,7 +175,7 @@ class SodaH3Save:
             records = [json.loads(output_path(f"{data['root']}/clip_{i:05d}.soda.json").read_text(encoding="utf-8")) for i in range(1, 4)]
             if any(r["signature"] != data["signatures"][i] for i, r in enumerate(records)):
                 raise ValueError("三段设置不一致，未合并。请按当前计划重新生成受影响的段。")
-            full = output_path(f"{data['video_root']}/完整三段_{counter:05d}.mp4")
+            full = output_path(f"{video_prefix}完整三段_{counter:05d}.mp4")
             merge_clips(records, full)
             previews.append({"filename": full.name, "subfolder": data["video_root"], "type": "output"})
             message += f"\n完整三段：{full}"

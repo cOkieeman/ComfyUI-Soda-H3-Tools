@@ -16,6 +16,11 @@ class SodaH3TeacherControl:
             "width": ("INT", {"forceInput": True}),
             "height": ("INT", {"forceInput": True}),
             "upscale_mp": ("FLOAT", {"forceInput": True}),
+        }, "optional": {
+            "flat_videos": ("BOOLEAN", {
+                "default": False,
+                "tooltip": "视频集中放在 MiniMax_H3，项目和模式写入文件名；续段数据保持原位置。",
+            }),
         }}
 
     RETURN_TYPES = ("INT", "INT", "STRING", "STRING", "BOOLEAN", "STRING")
@@ -27,7 +32,7 @@ class SodaH3TeacherControl:
     def IS_CHANGED(cls, **kwargs):
         return float("nan")
 
-    def build(self, project, segment, upscale, width, height, upscale_mp):
+    def build(self, project, segment, upscale, width, height, upscale_mp, flat_videos=False):
         project = project_name(project)
         kind = "upscale" if upscale else "standard"
         root = f"h3_context/teacher/{project}/{kind}"
@@ -59,6 +64,8 @@ class SodaH3TeacherControl:
         signatures.append(uuid.uuid4().hex)
         data = dict(project=project, segment=segment, root=root, video_root=video_root,
                     dimensions=dimensions, signatures=signatures, signature=signatures[-1])
+        if flat_videos:
+            data.update(video_root="MiniMax_H3", video_prefix=f"{project}_{kind}_")
         return segment, segment - 1, root + "/", root + "/clip", upscale, json.dumps(data, ensure_ascii=False)
 
 
