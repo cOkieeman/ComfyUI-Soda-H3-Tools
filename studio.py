@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 
 import folder_paths
@@ -120,19 +121,45 @@ class SodaH3Studio:
         return (project, segment, segment-1, f"{video_root}/{segment:04d}", f"{root}/", f"{root}/clip", segment > 1, stage == "final", False, prompt, frames, width, height, receipt["segment_seed"], attention == "sparse_test", json.dumps(receipt, ensure_ascii=False), status)
 
 
-def merge_clips(records, target):
+def publish_merge(temporary, prefix):
+    """Publish a complete MP4 without replacing a previous or concurrent export."""
+    pattern = re.compile(re.escape(prefix.name) + r"_(\d+)\.mp4$", re.IGNORECASE)
+    numbers = (int(m[1]) for path in prefix.parent.iterdir() if (m := pattern.fullmatch(path.name)))
+    counter = max(numbers, default=0) + 1
+    while True:
+        target = prefix.with_name(f"{prefix.name}_{counter:05d}.mp4")
+        try:
+            if os.name == "nt":
+                os.rename(temporary, target)  # Windows rename fails if the destination exists.
+            else:
+                os.link(temporary, target)
+            return target
+        except FileExistsError:
+            counter += 1
+
+
+def merge_clips(records, prefix):
     import imageio_ffmpeg
-    target.parent.mkdir(parents=True, exist_ok=True)
-    listing = target.with_suffix(".concat.txt")
+
     def quote(path):
         return str(path).replace("\\", "/").replace("'", "'\\''")
-    listing.write_text("\n".join(f"file '{quote(output_path(r['video']))}'" for r in records), encoding="utf-8")
-    temporary = target.with_name(target.stem + ".tmp.mp4")
-    command = [imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", str(temporary)]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if result.returncode:
-        raise RuntimeError("单段已保存，但三段合并失败：" + result.stderr[-1200:])
-    os.replace(temporary, target)
+
+    with tempfile.TemporaryDirectory(prefix="soda-h3-concat-") as directory:
+        listing = Path(directory) / "clips.txt"
+        listing.write_text("\n".join(f"file '{quote(output_path(r['video']))}'" for r in records), encoding="utf-8")
+        with tempfile.NamedTemporaryFile(dir=prefix.parent, prefix=".soda-h3-", suffix=".tmp.mp4", delete=False) as file:
+            temporary = Path(file.name)
+        try:
+            command = [imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error",
+                       "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-map", "0:v:0",
+                       "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", str(temporary)]
+            result = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace",
+                                    timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if result.returncode:
+                raise RuntimeError("分段合并失败：" + result.stderr[-1200:])
+            return publish_merge(temporary, prefix)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 class SodaH3Save:
@@ -175,8 +202,9 @@ class SodaH3Save:
             records = [json.loads(output_path(f"{data['root']}/clip_{i:05d}.soda.json").read_text(encoding="utf-8")) for i in range(1, 4)]
             if any(r["signature"] != data["signatures"][i] for i, r in enumerate(records)):
                 raise ValueError("三段设置不一致，未合并。请按当前计划重新生成受影响的段。")
-            full = output_path(f"{video_prefix}完整三段_{counter:05d}.mp4")
-            merge_clips(records, full)
+            merge_prefix = output_path(f"{video_prefix}完整三段")
+            merge_prefix.parent.mkdir(parents=True, exist_ok=True)
+            full = merge_clips(records, merge_prefix)
             previews.append({"filename": full.name, "subfolder": data["video_root"], "type": "output"})
             message += f"\n完整三段：{full}"
         print(f"[Soda H3] {message}")

@@ -1,11 +1,12 @@
 [project]
 name = "comfyui-soda-h3-tools"
-version = "0.1.0"
-description = "MiniMax H3 segmented video helpers for ComfyUI: project and segment control, continuation decoding, per-segment saving and three-segment audio-video merging."
+version = "0.2.0"
+description = "MiniMax H3 segmented video helpers for ComfyUI with project control, continuation decoding, per-segment saving and audio-video merging of existing segment ranges."
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
 dependencies = [
     "imageio-ffmpeg",
+    "av",
 ]
 
 [project.urls]

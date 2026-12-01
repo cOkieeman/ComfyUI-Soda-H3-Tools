@@ -25,7 +25,7 @@ class RegistrationTests(unittest.TestCase):
             expected = {
                 'SodaH3ProjectControl', 'SodaH3ShotPlan', 'SodaH3Studio',
                 'SodaH3Save', 'SodaH3TeacherControl', 'SodaH3TeacherSave',
-                'SodaH3PreviousDecode',
+                'SodaH3PreviousDecode', 'SodaH3MergeExisting',
             }
             self.assertEqual(set(package.NODE_CLASS_MAPPINGS), expected)
             self.assertEqual(set(package.NODE_DISPLAY_NAME_MAPPINGS), expected)
