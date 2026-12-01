@@ -102,7 +102,9 @@ class SequenceTests(unittest.TestCase):
             patch.object(folder, "get_save_image_path", get_save_image_path, create=True),
         ):
             for flat_videos, video_dir, filename_prefix in layouts:
-                with self.subTest(flat_videos=flat_videos), patch.object(studio, "merge_clips") as merge:
+                with self.subTest(flat_videos=flat_videos), patch.object(
+                    studio, "merge_clips", side_effect=lambda records, prefix: prefix.with_name(prefix.name + "_00001.mp4")
+                ) as merge:
                     for segment in range(1, 4):
                         self.args["segment"] = segment
                         if flat_videos:
@@ -121,8 +123,8 @@ class SequenceTests(unittest.TestCase):
                         self.assertTrue(studio.output_path(f"{video_dir}/{filename}").is_file())
                     target = studio.output_path(f"{video_dir}/{filename_prefix}完整三段_00001.mp4")
                     merge.assert_called_once()
-                    records, actual_target = merge.call_args.args
-                    self.assertEqual(actual_target, target)
+                    records, actual_prefix = merge.call_args.args
+                    self.assertEqual(actual_prefix, target.with_name(filename_prefix + "完整三段"))
                     self.assertEqual(
                         [record["video"] for record in records],
                         [f"{video_dir}/{filename_prefix}{segment:04d}_00001_.mp4" for segment in range(1, 4)],
