@@ -8,8 +8,11 @@ import re
 import subprocess
 import tempfile
 import time
+import uuid
 
 import folder_paths
+
+from .nodes import clip_filename, latent_paths, minimax_directory, project_name, project_prefix
 
 
 def digest(value):
@@ -24,13 +27,52 @@ def output_path(relative):
     return path
 
 
-def project_name(value):
-    value = value.strip()
-    if not value or len(value) > 80 or re.search(r'[<>:"/\\|?*\x00-\x1f]', value):
-        raise ValueError("项目名请用中文、字母、数字、下划线，不要使用路径符号。")
-    if value.endswith('.') or value in {'.', '..'} or re.fullmatch(r'(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?', value, re.I):
-        raise ValueError("此项目名不能作为 Windows 文件夹名称，请换一个。")
-    return value
+def record_path(prefix, segment):
+    return output_path(clip_filename(prefix, segment, "soda.json"))
+
+
+def previous_records(prefix, segment):
+    """Check the entire saved chain, including the actual render behind each clip."""
+    # Each receipt contains its full ancestry. Stream them to keep memory linear.
+    signatures = []
+    for i in range(1, segment):
+        path = record_path(prefix, i)
+        if not path.is_file():
+            raise ValueError(f"第 {i} 段尚未完整保存。请先用同一项目、版本和模式生成第 {i} 段。")
+        prior = json.loads(path.read_text(encoding="utf-8"))
+        signature = prior.get("signature")
+        if (prior.get("root") != prefix or prior.get("segment") != i or
+                not isinstance(signature, str) or not signature or
+                prior.get("signatures") != [*signatures, signature]):
+            raise ValueError(f"前段已重做或记录不匹配，第 {i} 段仍接着旧结果；请从第 {i} 段重跑。")
+        latent = output_path(clip_filename(prefix, i))
+        if not latent.is_file() or not output_path(prior["video"]).is_file():
+            raise ValueError(f"第 {i} 段的视频或 latent 已被移动/删除，请重新生成。")
+        stat = latent.stat()
+        if prior.get("latent_stat") != [stat.st_size, stat.st_mtime_ns]:
+            raise ValueError(f"第 {i} 段保存中断或 latent 已被覆盖，请先重新运行第 {i} 段。")
+        signatures.append(signature)
+        yield prior
+
+
+def new_receipt(project, stage, segment, prefix, signatures):
+    # Only completed predecessors have IDs. The saver appends its own after encoding.
+    return dict(schema=2, project=project, stage=stage, segment=segment, root=prefix,
+                signatures=signatures)
+
+
+def check_save_chain(data):
+    """Reject a stale queued render and retain just the inputs needed for auto-merge."""
+    segment = data["segment"]
+    if len(data["signatures"]) != segment - 1:
+        raise ValueError("保存信息中的前段数量不正确。")
+    merge_inputs = []
+    for index, prior in enumerate(previous_records(data["root"], segment)):
+        if prior["signature"] != data["signatures"][index]:
+            raise ValueError("前段已重做，本段仍接着旧结果，请重新运行本段。")
+        if segment == 3:
+            merge_inputs.append(prior)
+    return merge_inputs
 
 
 def frame_count(seconds):
@@ -88,37 +130,30 @@ class SodaH3Studio:
 
     def build(self, plan, image, project, take, segment, stage, megapixels, seed, attention):
         project = project_name(project)
-        if segment not in (1, 2, 3) or stage not in ("preview", "final"):
+        if segment not in (1, 2, 3) or stage not in ("preview", "final") or take is None:
             raise ValueError("请选择有效段号和档位。")
+        prefix = project_prefix(project, stage, take)
         width, height = canvas(image, megapixels)
         image_hash = hashlib.sha256(image.detach().cpu().contiguous().numpy().tobytes()).hexdigest()
-        base = {"schema": 1, "project": project, "take": take, "stage": stage, "width": width, "height": height, "seed": seed, "attention": attention, "image": image_hash, "common": plan["common"]}
-        signatures = [digest({**base, "shots": plan["shots"][:i]}) for i in range(1, 4)]
-        root = f"h3_context/{stage}/{project}/take_{take:03d}"
-        video_root = f"MiniMax_H3/{stage}/{project}/take_{take:03d}"
-        # Check the entire prefix: an old clip 2 must not hide a changed clip 1.
-        for i in range(1, segment):
-            record = output_path(f"{root}/clip_{i:05d}.soda.json")
-            if not record.is_file():
-                raise ValueError(f"第 {i} 段尚未完整保存。请先用同一项目、版本、档位运行第 {i} 段。")
-            previous = json.loads(record.read_text(encoding="utf-8"))
-            if previous.get("signature") != signatures[i - 1]:
+        base = {"project": project, "take": take, "stage": stage, "width": width, "height": height, "seed": seed, "attention": attention, "image": image_hash, "common": plan["common"]}
+        signatures = []
+        for i, prior in enumerate(previous_records(prefix, segment), 1):
+            if prior.get("config_signature") != digest({**base, "shots": plan["shots"][:i]}):
                 raise ValueError(f"第 {i} 段与当前设置不一致。输入图、前段提示词、时长、种子、尺寸或加速模式已变化；请从受影响的前段重新生成，或增加版本号从第1段开始。")
-            latent_file = output_path(f"{root}/clip_{i:05d}.safetensors")
-            if not latent_file.is_file() or not output_path(previous["video"]).is_file():
-                raise ValueError(f"第 {i} 段的视频或 latent 已被移动/删除，请重新生成。")
-            stat = latent_file.stat()
-            if previous.get("latent_stat") != [stat.st_size, stat.st_mtime_ns]:
-                raise ValueError(f"第 {i} 段 latent 已被覆盖但未完整保存视频，请先重新运行第 {i} 段。")
+            signatures.append(prior["signature"])
         shot = plan["shots"][segment - 1]
         if not shot["prompt"]:
             raise ValueError(f"请先填写第 {segment} 段提示词。")
         prompt = "\n\n".join(part for part in (plan["common"], shot["prompt"]) if part)
         frames = frame_count(shot["seconds"])
-        receipt = {**base, "segment": segment, "signature": signatures[segment-1], "signatures": signatures, "root": root, "video_root": video_root, "prompt": prompt, "frames": frames, "segment_seed": (seed + segment - 1) % (2**64)}
+        receipt = new_receipt(project, stage, segment, prefix, signatures)
+        receipt.update(base, config_signature=digest({**base, "shots": plan["shots"][:segment]}),
+                       prompt=prompt, frames=frames, segment_seed=(seed + segment - 1) % (2**64))
         status = f"{project} / v{take} / {stage} / 第{segment}段 · {width}×{height} · {frames}帧（续段另扣重叠）"
         print(f"[Soda H3] {status}")
-        return (project, segment, segment-1, f"{video_root}/{segment:04d}", f"{root}/", f"{root}/clip", segment > 1, stage == "final", False, prompt, frames, width, height, receipt["segment_seed"], attention == "sparse_test", json.dumps(receipt, ensure_ascii=False), status)
+        return (project, segment, segment-1, f"{prefix}_{segment:04d}", *latent_paths(prefix, segment),
+                segment > 1, stage == "final", False, prompt, frames, width, height, receipt["segment_seed"],
+                attention == "sparse_test", json.dumps(receipt, ensure_ascii=False), status)
 
 
 def publish_merge(temporary, prefix):
@@ -176,36 +211,49 @@ class SodaH3Save:
     def save(self, video, latent_path, receipt, prompt=None, extra_pnginfo=None):
         from comfy_api.latest import Types
         data = json.loads(receipt)
+        # Old queued receipts contain directory names. Never pass them to ComfyUI,
+        # which creates missing directories while allocating a filename.
+        if data.get("schema") != 2:
+            raise ValueError("保存信息已过期，请从第 1 段重新运行控制节点。")
         segment = data["segment"]
-        expected = output_path(f"{data['root']}/clip_{segment:05d}.safetensors")
+        is_studio = data["stage"] in ("preview", "final")
+        if (not 1 <= segment <= (3 if is_studio else 9999)
+                or is_studio != (data.get("take") is not None)):
+            raise ValueError("保存信息中的段号或版本不正确。")
+        prefix = project_prefix(data["project"], data["stage"], data.get("take"))
+        if data["root"] != prefix:
+            raise ValueError("保存信息中的文件前缀不匹配，请重新运行控制节点。")
+        expected = output_path(clip_filename(prefix, segment))
         if Path(latent_path).resolve() != expected or not expected.is_file():
             raise ValueError("latent 保存路径与本段不一致，已停止保存完成记录。")
-        video_prefix = f"{data['video_root']}/{data.get('video_prefix', '')}"
-        prefix = f"{video_prefix}{segment:04d}"
+        check_save_chain(data)
         w, h = video.get_dimensions()
-        directory, filename, counter, subfolder, _ = folder_paths.get_save_image_path(prefix, folder_paths.get_output_directory(), w, h)
+        directory, filename, counter, _, _ = folder_paths.get_save_image_path(
+            f"{prefix}_{segment:04d}", folder_paths.get_output_directory(), w, h)
+        destination = minimax_directory()
+        if Path(directory).resolve() != destination or Path(filename).name != filename:
+            raise ValueError("视频只能平铺到已有的 MiniMax 底模目录。")
         name = f"{filename}_{counter:05d}_.mp4"
-        path = Path(directory) / name
+        path = destination / name
         metadata = dict(extra_pnginfo or {})
         if prompt is not None:
             metadata["prompt"] = prompt
         video.save_to(str(path), format=Types.VideoContainer("mp4"), codec=Types.VideoCodec("h264"), metadata=metadata)
+        # A prepared receipt may be reused, or a predecessor replaced during encoding.
+        previous = check_save_chain(data)
+        data["signature"] = uuid.uuid4().hex
+        data["signatures"].append(data["signature"])
         stat = expected.stat()
-        data.update(video=path.relative_to(Path(folder_paths.get_output_directory())).as_posix(), latent_stat=[stat.st_size, stat.st_mtime_ns], saved_at=time.time())
-        record = output_path(f"{data['root']}/clip_{segment:05d}.soda.json")
+        data.update(video=f"{destination.name}/{name}", latent_stat=[stat.st_size, stat.st_mtime_ns], saved_at=time.time())
+        record = record_path(prefix, segment)
         temporary = record.with_suffix(".tmp")
         temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(temporary, record)
-        previews = [{"filename": name, "subfolder": subfolder, "type": "output"}]
+        previews = [{"filename": name, "subfolder": destination.name, "type": "output"}]
         message = f"第{segment}段已保存：{path}"
         if segment == 3:
-            records = [json.loads(output_path(f"{data['root']}/clip_{i:05d}.soda.json").read_text(encoding="utf-8")) for i in range(1, 4)]
-            if any(r["signature"] != data["signatures"][i] for i, r in enumerate(records)):
-                raise ValueError("三段设置不一致，未合并。请按当前计划重新生成受影响的段。")
-            merge_prefix = output_path(f"{video_prefix}完整三段")
-            merge_prefix.parent.mkdir(parents=True, exist_ok=True)
-            full = merge_clips(records, merge_prefix)
-            previews.append({"filename": full.name, "subfolder": data["video_root"], "type": "output"})
+            full = merge_clips([*previous, data], output_path(f"{prefix}_完整三段"))
+            previews.append({"filename": full.name, "subfolder": destination.name, "type": "output"})
             message += f"\n完整三段：{full}"
         print(f"[Soda H3] {message}")
         return {"ui": {"images": previews, "animated": (True,), "text": [message]}, "result": (message,)}

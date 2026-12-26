@@ -1,9 +1,9 @@
 """Routing helpers for H3 reference and two-pass video workflows."""
 import json
 import math
-import uuid
 
-from .studio import output_path, project_name, SodaH3Save
+from .nodes import latent_paths, project_name, project_prefix
+from .studio import new_receipt, previous_records, SodaH3Save
 
 
 class SodaH3TeacherControl:
@@ -18,13 +18,13 @@ class SodaH3TeacherControl:
             "upscale_mp": ("FLOAT", {"forceInput": True}),
         }, "optional": {
             "flat_videos": ("BOOLEAN", {
-                "default": False,
-                "tooltip": "视频集中放在 MiniMax_H3，项目和模式写入文件名；续段数据保持原位置。",
+                "default": True,
+                "tooltip": "为兼容旧工作流保留。无论开关状态，视频和续段文件都平铺到已有的 MiniMax 目录。",
             }),
         }}
 
     RETURN_TYPES = ("INT", "INT", "STRING", "STRING", "BOOLEAN", "STRING")
-    RETURN_NAMES = ("本段", "上一段", "读取目录", "保存前缀", "启用放大", "保存信息")
+    RETURN_NAMES = ("本段", "上一段", "上一段文件", "保存前缀", "启用放大", "保存信息")
     FUNCTION = "build"
     CATEGORY = "Soda/H3"
 
@@ -32,11 +32,12 @@ class SodaH3TeacherControl:
     def IS_CHANGED(cls, **kwargs):
         return float("nan")
 
-    def build(self, project, segment, upscale, width, height, upscale_mp, flat_videos=False):
+    def build(self, project, segment, upscale, width, height, upscale_mp, flat_videos=True):
         project = project_name(project)
+        if not 1 <= segment <= 9999:
+            raise ValueError("段号必须在 1 到 9999 之间。")
         kind = "upscale" if upscale else "standard"
-        root = f"h3_context/teacher/{project}/{kind}"
-        video_root = f"MiniMax_H3/teacher/{project}/{kind}"
+        prefix = project_prefix(project, kind)
         if upscale:
             factor = math.sqrt(upscale_mp * 1024 * 1024 / (width * height))
             if factor < 1:
@@ -45,28 +46,13 @@ class SodaH3TeacherControl:
         else:
             dimensions = [width, height]
         signatures = []
-        for i in range(1, segment):
-            record = output_path(f"{root}/clip_{i:05d}.soda.json")
-            if not record.is_file():
-                raise ValueError(f"先用同一项目、同一放大开关生成第 {i} 段，再继续。")
-            prior = json.loads(record.read_text(encoding="utf-8"))
+        for prior in previous_records(prefix, segment):
             if prior.get("dimensions") != dimensions:
                 raise ValueError("前段尺寸不同。请恢复原尺寸，或换项目名从第1段开始。")
-            if prior.get("signatures", [])[:i-1] != signatures:
-                raise ValueError(f"前段已重做，第 {i} 段仍接着旧结果；请从第 {i} 段重跑。")
-            latent = output_path(f"{root}/clip_{i:05d}.safetensors")
-            if not latent.is_file() or not output_path(prior["video"]).is_file():
-                raise ValueError(f"第 {i} 段文件缺失，请重新生成。")
-            stat = latent.stat()
-            if prior.get("latent_stat") != [stat.st_size, stat.st_mtime_ns]:
-                raise ValueError(f"第 {i} 段保存中断，请重新运行该段。")
             signatures.append(prior["signature"])
-        signatures.append(uuid.uuid4().hex)
-        data = dict(project=project, segment=segment, root=root, video_root=video_root,
-                    dimensions=dimensions, signatures=signatures, signature=signatures[-1])
-        if flat_videos:
-            data.update(video_root="MiniMax_H3", video_prefix=f"{project}_{kind}_")
-        return segment, segment - 1, root + "/", root + "/clip", upscale, json.dumps(data, ensure_ascii=False)
+        data = new_receipt(project, kind, segment, prefix, signatures)
+        data["dimensions"] = dimensions
+        return segment, segment - 1, *latent_paths(prefix, segment), upscale, json.dumps(data, ensure_ascii=False)
 
 
 class SodaH3TeacherSave(SodaH3Save):

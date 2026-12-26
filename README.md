@@ -45,12 +45,14 @@ git clone https://github.com/cOkieeman/ComfyUI-Soda-H3-Tools.git
 | --- | --- |
 | 本段 | Motion Context Save Latent 的 `clip_index` |
 | 上一段 | Motion Context Load Latent 的 `clip_index` |
-| 读取目录 | Load Latent 的 `latent_path` |
+| 上一段文件（原“读取目录”） | Load Latent 的 `latent_path`，第 1 段为空，之后是上一段的具体文件路径 |
 | 保存前缀 | Save Latent 的 `filename_prefix` |
 | 启用放大 | 工作流的惰性分支开关；本节点不会自行禁用采样分支 |
 | 保存信息 | “保存本段与合片”的 `receipt` |
 
 将 Save Latent 输出的文件路径接到“保存本段与合片”的 `latent_path`，将裁切重叠后创建的原生 VIDEO 接到 `video`。保存节点不执行重叠裁切或重新采样。
+
+平铺后所有项目共用一个目录。Load Latent 需要支持按相对输出根的 `.safetensors` 文件路径读取，并在 `clip_index=0` 时跳过加载。不要把“上一段文件”手填为公共目录，否则无法区分项目。
 
 开启两次采样的潜空间放大时，可把 Load Latent 输出接到“放大续段适配”，并接视频 VAE 与音频 VAE。该节点输出画面和声音，供低分辨率 Motion Context 使用；高分辨率续段可按工作流直接使用保存的 latent。原始音视频流保持原尺寸，后续缩放由工作流负责。
 
@@ -60,7 +62,7 @@ git clone https://github.com/cOkieeman/ComfyUI-Soda-H3-Tools.git
 2. 检查视频；保持项目名、尺寸和放大开关不变，改成第 2 段并填写下一段正文。
 3. 第 3 段同样操作，完成后会保存本段和完整三段视频。
 
-不要在前段完成前排后段。同一个项目不要并行生成，否则固定 latent 槽位可能互相覆盖。重做第 1 段后，需要依次重做后续段。更换模型、LoRA 或从头尝试时请使用新项目名；这些更改不会被节点自动全面检测。
+不要在前段完成前排后段。同一个项目不要并行生成，否则固定 latent 槽位可能互相覆盖。**即使参数完全相同，重做第 1 段后也要先重做第 2 段，再生成第 3 段。** 每次生成都有独立标识，控制和保存节点都会核对前段标识。旧“日常控制”还会核对已生成段的参数摘要，允许单独修改后续段的提示词。更换模型、LoRA 或从头尝试时请使用新项目名，这些更改不会被节点自动全面检测。
 
 只在保存第 3 段时自动合并前三段；第 4 段及以后单独保存，不自动合成长片。
 
@@ -70,23 +72,25 @@ git clone https://github.com/cOkieeman/ComfyUI-Soda-H3-Tools.git
 
 运行时只需所选分段的完成记录与其中指向的 MP4，视频可来自项目子目录或平铺目录。节点逐段核对续段签名、实际画幅、视频编码、帧率、时间基及音轨参数，再按段号流复制。它不依赖模型、采样器或 latent。请保持原分段的帧率及音轨设置一致。
 
-独立合片直接保存到 ComfyUI 当前输出根的已有 `MiniMax` 目录，文件名形如 `三段练习_standard_S0003-S0005_00001.mp4`。目录缺失会提示核对输出根。每次运行取得新的合片序号。旧工作流的自动三段合片仍写入原位置，合片序号单独分配，移动独立视频后重跑也能保留旧成片。
+独立合片和自动三段合片都直接保存到当前输出根下已有的 `MiniMax` 目录。独立合片文件名形如 `三段练习_standard_S0003-S0005_00001.mp4`。合片序号单独分配，移动独立视频后重跑也能保留旧成片。
 
 ## 文件与兼容性
 
-主要节点使用以下相对于 `ComfyUI/output` 的目录：
+插件只向 ComfyUI 当前输出根下**已有的 `MiniMax` 目录**写入文件。目录缺失时会提示核对输出根，插件不会创建底模、项目、版本或批次目录。项目、模式和段号放在文件名里。以下路径都相对于当前输出根。
 
 ```text
-h3_context/teacher/<项目>/<standard 或 upscale>/clip_00001.safetensors
-h3_context/teacher/<项目>/<standard 或 upscale>/clip_00001.soda.json
-MiniMax_H3/teacher/<项目>/<standard 或 upscale>/
+MiniMax/三段练习_standard_0001_00001_.mp4
+MiniMax/三段练习_standard_clip_00001.safetensors
+MiniMax/三段练习_standard_clip_00001.soda.json
+MiniMax/三段练习_standard_完整三段_00001.mp4
+MiniMax/三段练习_preview_v002_0001_00001_.mp4
 ```
 
-可在“项目与段号”节点开启 `flat_videos`，将分段和合并视频直接保存到 `MiniMax_H3`，文件名以 `<项目>_<standard 或 upscale>_` 开头。默认沿用上面的项目子目录，续段所用的 latent 和完成记录位置保持不变。
+“项目与段号”使用 `standard` 或 `upscale`，旧“日常控制”使用 `preview` 或 `final` 并附加版本号（如 `v002`）。早期“项目控制”使用不带版本号的 `preview` 或 `final`。旧工作流中的 `flat_videos` 开关保留，开、关和省略都使用平铺布局。
 
-视频按保存次数保留；latent 使用固定段号槽位。`.soda.json` 是续段完成记录，需要与视频及 latent 一起保留。合并采用 FFmpeg 流复制，输入片段应具有一致的尺寸、帧率和音轨配置。
+视频按保存次数保留。每段的 latent 和 `.soda.json` 完成记录使用同一文件名前缀，重做时更新该段的两个文件。它们与视频放在一起，方便按项目查找和核对。续段时请保留三者。
 
-**旧内部 ID `SodaH3TeacherControl`、`SodaH3TeacherSave`，模块名 `teacher.py` 及路径中的 `teacher` 保留作兼容用途。** 改掉它们会影响旧工作流加载或旧项目续段。仓库名与界面显示名使用 Soda H3，不需要用户迁移已有工作流。
+**升级已有项目**时，节点 ID 和接口顺序保留。旧目录中的文件不自动移动、覆盖或删除。独立合片可只读使用旧 `h3_context` 记录与其指向的视频。同一项目、模式和版本只要有平铺记录，合片就只读取这套记录，缺段时会提示。升级后如需继续生成，请从第 1 段建立新记录。若还要单独合并旧分段，建议新一轮使用不同项目名或版本号。
 
 本插件不主动联网、不需要 API 密钥。原生视频保存时会附带 ComfyUI 提供的 prompt 和工作流元数据；分享生成文件前请留意其中的提示词与路径信息。
 
@@ -98,7 +102,7 @@ MiniMax_H3/teacher/<项目>/<standard 或 upscale>/
 python -m unittest discover -s tests -v
 ```
 
-测试覆盖插件注册、旧类型兼容、前段缺失与重做检查、文件状态检查、尺寸/模式隔离，以及 list/tuple/nested 音视频 latent 拆分。解码测试使用替身，不代替 GPU 实跑。
+测试覆盖插件注册、平铺路径、目录缺失、同参重做、过期保存信息、文件状态、尺寸与模式隔离、音视频 latent 拆分及新旧记录合片。合片测试使用 FFmpeg 与 PyAV 检查合片帧序和音轨。ComfyUI 保存接口和解码使用替身，外部 Motion Context 的文件读取行为尚未联调。
 
 2026-10-01 在 RTX 5060 Ti 16GB 上，配套工作流实跑过普通三段及音视频合片，以及放大首段和第二段：目标每段 5 秒，普通 544×800，放大至 640×960。更高分辨率、长片、放大第三段及任意第三方工作流未在此验证。公开发布整理不改变采样行为。
 
