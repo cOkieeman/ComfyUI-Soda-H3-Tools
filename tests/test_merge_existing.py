@@ -51,23 +51,30 @@ class MergeExistingTests(unittest.TestCase):
         self.project = "小鸟's 短片"
         self.node = remerge.SodaH3MergeExisting()
 
-    def make_chain(self, mode="standard", count=6):
+    def make_chain(self, mode="standard", count=6, *, flat=False):
         teacher = mode in ("upscale", "standard")
-        root = (f"h3_context/teacher/{self.project}/{mode}" if teacher
-                else f"h3_context/{mode}/{self.project}/take_002")
-        directory = self.output / root
-        directory.mkdir(parents=True, exist_ok=True)
+        if flat:
+            version = "" if teacher else "_v002"
+            root = f"MiniMax/{self.project}_{mode}{version}"
+        else:
+            root = (f"h3_context/teacher/{self.project}/{mode}" if teacher
+                    else f"h3_context/{mode}/{self.project}/take_002")
+            (self.output / root).mkdir(parents=True, exist_ok=True)
         paths = []
         for seq in range(1, count + 1):
-            source = (self.output / "MiniMax_H3" / f"{self.project}_{mode}_{seq}.mp4" if seq % 2 else
-                      self.output / "MiniMax_H3" / mode / self.project / f"{seq}.mp4")
-            source.parent.mkdir(parents=True, exist_ok=True)
+            if flat:
+                source = self.output / f"{root}_{seq:04d}_00001_.mp4"
+                path = self.output / f"{root}_clip_{seq:05d}.soda.json"
+            else:
+                source = (self.output / "MiniMax_H3" / f"{self.project}_{mode}_{seq}.mp4" if seq % 2 else
+                          self.output / "MiniMax_H3" / mode / self.project / f"{seq}.mp4")
+                source.parent.mkdir(parents=True, exist_ok=True)
+                path = self.output / root / f"clip_{seq:05d}.soda.json"
             shutil.copyfile(self.media[seq - 1], source)
-            signatures = [f"sig-{i}" for i in range(1, (seq if teacher else 3) + 1)]
+            signatures = [f"sig-{i}" for i in range(1, (seq if flat or teacher else 3) + 1)]
             record = dict(project=self.project, segment=seq, root=root, signature=signatures[seq - 1],
                           signatures=signatures, video=source.relative_to(self.output).as_posix())
             record.update({"dimensions": [64, 64]} if teacher else {"width": 64, "height": 64})
-            path = directory / f"clip_{seq:05d}.soda.json"
             path.write_text(json.dumps(record), encoding="utf-8")
             paths.append(path)
         return paths
@@ -77,7 +84,50 @@ class MergeExistingTests(unittest.TestCase):
         path = Path(result["result"][0])
         self.assertEqual(path.parent, self.destination)
         self.assertEqual(result["ui"]["images"][0]["filename"], path.name)
+        self.assertEqual(result["ui"]["images"][0]["subfolder"], "MiniMax")
         return path
+
+    def test_flat_records_merge_in_order_with_audio_in_all_modes(self):
+        expected = [value for clip in self.media[:3] for value in frames_and_audio(clip)[0]]
+        for mode in ("standard", "upscale", "preview", "final"):
+            with self.subTest(mode=mode):
+                self.make_chain(mode, 3, flat=True)
+                frames, samples = frames_and_audio(self.merge(mode, 1, 3))
+                self.assertEqual(frames, expected)
+                self.assertGreaterEqual(samples, 3 * 0.25 * 48000)
+                self.assertEqual(list(self.output.iterdir()), [self.destination])
+                self.assertTrue(all(path.is_file() for path in self.destination.iterdir()))
+
+    def test_new_first_segment_blocks_legacy_fallback_even_for_later_range(self):
+        for mode in ("standard", "preview"):
+            with self.subTest(mode=mode):
+                self.make_chain(mode, 3)
+                self.make_chain(mode, 1, flat=True)
+                before = set(self.destination.iterdir())
+                for start in (1, 2):
+                    with self.assertRaisesRegex(ValueError, "第 2 段.*没有完成记录"):
+                        self.merge(mode, start, 3)
+                self.assertEqual(set(self.destination.iterdir()), before)
+
+    def test_studio_rerender_with_same_settings_cannot_merge_stale_second(self):
+        first, _, _ = self.make_chain("preview", 3, flat=True)
+        record = json.loads(first.read_bytes())
+        record.update(signature="rerender-1", signatures=["rerender-1"])
+        first.write_text(json.dumps(record), encoding="utf-8")
+        before = set(self.destination.iterdir())
+        with self.assertRaisesRegex(ValueError, "第 2 段.*同一次"):
+            self.merge("preview", 1, 3)
+        self.assertEqual(set(self.destination.iterdir()), before)
+
+    def test_legacy_studio_rejects_reversed_save_times_with_unchanged_hashes(self):
+        paths = self.make_chain("preview", 2)
+        for path, saved_at in zip(paths, (200.0, 100.0)):
+            data = json.loads(path.read_bytes())
+            data["saved_at"] = saved_at
+            path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "第 2 段.*保存时间"):
+            self.merge("preview", 1, 2)
+        self.assertEqual(list(self.destination.iterdir()), [])
 
     def test_teacher_range_and_no_latents(self):
         records = self.make_chain()

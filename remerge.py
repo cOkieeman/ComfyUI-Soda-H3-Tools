@@ -1,7 +1,10 @@
 """Merge finished H3 segments using the receipts saved with their videos."""
+from glob import escape
 import json
+from pathlib import Path
 
-from .studio import merge_clips, output_path, project_name
+from .nodes import minimax_directory, project_name, project_prefix
+from .studio import merge_clips, output_path, record_path
 
 
 def stream_settings(path, dimensions):
@@ -37,18 +40,25 @@ def selected_records(project, mode, take, start, end):
     if not 1 <= start <= end <= 9999:
         raise ValueError("起止段号须满足 1 ≤ 起始段 ≤ 结束段 ≤ 9999。")
     if mode in ("standard", "upscale"):
-        root = f"h3_context/teacher/{project}/{mode}"
+        prefix = project_prefix(project, mode)
+        legacy_root = f"h3_context/teacher/{project}/{mode}"
     elif mode in ("preview", "final") and 1 <= take <= 9999 and end <= 3:
-        root = f"h3_context/{mode}/{project}/take_{take:03d}"
+        prefix = project_prefix(project, mode, take)
+        legacy_root = f"h3_context/{mode}/{project}/take_{take:03d}"
     else:
         raise ValueError("请选择有效模式；旧日常控制的 preview/final 只支持第 1–3 段及版本 1–9999。")
 
+    # Match the whole project once. Never fill a gap in a new chain with an old clip.
+    pattern = escape(Path(prefix).name) + "_clip_?????.soda.json"
+    legacy = output_path(legacy_root).is_dir() and not any(minimax_directory().glob(pattern))
+    root = legacy_root if legacy else prefix
     records = []
     previous_chain = []
     seen_videos = set()
     reference_settings = None
     for segment in range(start, end + 1):
-        path = output_path(f"{root}/clip_{segment:05d}.soda.json")
+        path = (output_path(f"{legacy_root}/clip_{segment:05d}.soda.json") if legacy
+                else record_path(prefix, segment))
         try:
             if not path.is_file():
                 raise ValueError("没有完成记录")
@@ -64,6 +74,12 @@ def selected_records(project, mode, take, start, end):
                 raise ValueError("完成记录缺少有效的分段签名")
             if previous_chain and chain[:segment - 1] != previous_chain:
                 raise ValueError("与所选前段不属于同一次续段，请核对重做后的分段")
+            # Older Studio IDs were deterministic. A later save of an earlier clip
+            # is evidence of a rerender even if those settings hashes still match.
+            if (legacy and mode in ("preview", "final") and records and
+                    "saved_at" in records[-1] and "saved_at" in record and
+                    records[-1]["saved_at"] > record["saved_at"]):
+                raise ValueError("前段保存时间晚于本段，请核对重做后的分段")
             previous_chain = chain[:segment]
             video_name = record.get("video")
             if not isinstance(video_name, str) or not video_name:
@@ -110,9 +126,7 @@ class SodaH3MergeExisting:
 
     def merge(self, project, mode, start_segment, end_segment, take=1):
         project = project_name(project)
-        directory = output_path("MiniMax")
-        if not directory.is_dir():
-            raise ValueError("当前 ComfyUI 输出目录缺少已有的 MiniMax 底模目录，请核对输出根。")
+        directory = minimax_directory()
         records = selected_records(project, mode, take, start_segment, end_segment)
         version = f"_v{take:03d}" if mode in ("preview", "final") else ""
         prefix = f"{project}_{mode}{version}_S{start_segment:04d}-S{end_segment:04d}"
